@@ -1,18 +1,16 @@
-import tkinter as tk
+from tkinter import *
 from tkinter import ttk
+from tkinter import filedialog
 from pathlib import Path
-
-import tkinter as tk
-from tkinter import ttk, filedialog
 
 import sys
 sys.path.insert(0,Path(__file__).absolute().parent.parent.as_posix())
 
-class DatasetViewer():
-    def __init__(self, root,file=''):
-        self.root = root
+class DatasetViewer(Tk):
+    def __init__(self,file=''):
+        super().__init__()
         self._file=file
-        self.root.title("Dataset Viewer")
+        self.title("Dataset Viewer")
 
         self.datasets = {}
 
@@ -24,10 +22,10 @@ class DatasetViewer():
             self.open_file(self._file)
 
     def create_menu(self):
-        self.menu_bar = tk.Menu(self.root)
-        self.root.config(menu=self.menu_bar)
+        self.menu_bar = Menu(self)
+        self.config(menu=self.menu_bar)
 
-        self.file_menu = tk.Menu(self.menu_bar, tearoff=0)
+        self.file_menu = Menu(self.menu_bar, tearoff=0)
         self.file_menu.add_command(label="Open", command=self.open_file)
         self.file_menu.add_command(label="Close", command=self.close_file)
         self.file_menu.add_command(label="Exit", command=self.destroy)
@@ -36,7 +34,7 @@ class DatasetViewer():
     def open_file(self,file=''):
         from pyfortdb import fortdb
         if not file:
-            file_path = Path(filedialog.askopenfilename(filetypes=[("BIN Files", "*.bin")]))
+            file_path = Path(filedialog.askopenfilename(filetypes=[("BIN Files", "*.bin"),("All Files", "*.*")]))
         else:
             file_path=Path(file)
         if file_path:
@@ -54,22 +52,30 @@ class DatasetViewer():
         for j,column in enumerate(self.data_table["columns"]):
             self.data_table.heading(j, text="")
 
-    def destroy(self):
-        self.root.destroy()
-
     def create_widgets(self):
-        self.dataset_listbox = tk.Listbox(self.root)
-        self.dataset_listbox.pack(side="left", fill="y")
+        self.paned=ttk.PanedWindow(self,orient='horizontal')
 
+        self.left_pane = ttk.Frame(self.paned, width=200, relief=SUNKEN)
+        self.dataset_listbox = Listbox(self.left_pane)
+        self.paned.add(self.left_pane,weight=1)
+        self.dataset_listbox_vsb=ttk.Scrollbar(self.left_pane,orient='vertical',command=self.dataset_listbox.yview)
+        self.dataset_listbox_vsb.place(relx=1,rely=0,relheight=1,anchor='ne')
+        self.dataset_listbox.pack(side="left", fill="both", expand=1)
         self.dataset_listbox.bind("<<ListboxSelect>>", self.on_dataset_select)
+        self.dataset_listbox.configure(yscrollcommand=self.dataset_listbox_vsb.set,xscrollcommand=self.dataset_listbox_vsb.set)
 
-        self.data_table = ttk.Treeview(self.root)
-        self.vsb=ttk.Scrollbar(self.root,orient='vertical',command=self.data_table.yview)
-        self.hsb=ttk.Scrollbar(self.data_table,orient='horizontal',command=self.data_table.xview)
-        self.data_table.pack(side="left", fill="both", expand=True)
+        self.right_pane = ttk.Frame(self.paned, width=200, relief=SUNKEN)
+        self.data_table = ttk.Treeview(self.right_pane)
+        self.paned.add(self.right_pane,weight=1)
+        self.vsb=ttk.Scrollbar(self.right_pane,orient='vertical',command=self.data_table.yview)
+        self.hsb=ttk.Scrollbar(self.right_pane,orient='horizontal',command=self.data_table.xview)
+        self.data_table.pack(side="left", fill=BOTH, expand=True)
         self.vsb.place(relx=1,rely=0,relheight=1,anchor='ne')
         self.hsb.place(relx=0,rely=1,relwidth=1,anchor='sw')
         self.data_table.configure(yscrollcommand=self.vsb.set,xscrollcommand=self.hsb.set)
+
+        self.paned.pack(fill=BOTH,expand=True)
+        self.paned.configure()
 
     def on_dataset_select(self, event):
         selected_index = self.dataset_listbox.curselection()
@@ -103,7 +109,7 @@ class DatasetViewer():
                 if i==0:
                     if shape[0]>0:
                         if length_row==1:
-                            header=['(*}']
+                            header=['(*)']
                         else:
                             header=['('+','.join([f'{j+1}']+['*']*(len(shape)-1))+')' for j in range(length_row)]
                         self.data_table["columns"] = tuple(range(length_row+1))
@@ -122,7 +128,7 @@ class DatasetViewer():
                     header=[f'({nrow})']
                 else:
                     ix=unravel_index(i,shape)
-                    header=','.join(['(*']+[f'{ix[j+1]}' for j in range(len(shape)-1)])+')'
+                    header=','.join(['(*']+[f'{ix[j+1]+1}' for j in range(len(shape)-1)])+')'
                 if (i+1)%2:
                     self.data_table.insert("", "end", text=header, values=row, tag='gray')
                 else:
@@ -143,6 +149,5 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--file',type=str,help='optional file',default='')
     args=parser.parse_args()
-    root = tk.Tk()
-    app = DatasetViewer(root,file=args.file)
-    root.mainloop()
+    app = DatasetViewer(file=args.file)
+    app.mainloop()
