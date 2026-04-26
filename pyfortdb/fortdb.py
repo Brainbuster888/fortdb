@@ -1,6 +1,5 @@
-"""
-Python interface with fortdb Fortran binary database files.
-"""
+"""Python interface with fortdb Fortran binary database files."""
+from dataclasses import dataclass
 from pathlib import Path
 import struct
 from numpy import array,ndarray,int32,float32,float64,int64,dtype
@@ -10,6 +9,36 @@ from collections import defaultdict
 DATASET_NAME_LENGTH=32
 DATASET_MAX_DIMENSION=7
 DATASET_DESCRIPTION_LENGTH=3+DATASET_MAX_DIMENSION
+TYPE_NAMES={
+    1:'integer(kind=4)',
+    2:'real(kind=4)',
+    3:'integer(kind=8)',
+    4:'real(kind=8)',
+    5:'character',
+    6:'logical(kind=4)',
+}
+
+class FortDBError(Exception):
+    """Base exception raised by pyfortdb."""
+
+class FortDBFormatError(FortDBError):
+    """Raised when a file does not match the fortdb binary format."""
+
+@dataclass(frozen=True)
+class DatasetInfo:
+    """Metadata for a dataset stored in a fortdb file."""
+
+    name: str
+    type_id: int
+    type_name: str
+    character_length: int
+    shape: tuple
+    size: int
+    position: int
+
+    @property
+    def dimensions(self):
+        return len(self.shape)
 
 def readi4(obj,n=1):
     return struct.unpack('{0}i'.format(n),obj.read(4*n))
@@ -106,15 +135,27 @@ class File:
     def datasets(self):
         return self._dataset_names
 
+    @property
+    def dataset_info(self):
+        return {name:self.info(name) for name in self._dataset_names}
+
     def _init_database(self,order='F'):
         self._number_of_datasets=0
         if not self._file.exists():
             return
         with self._file.open('rb') as fobj:
-            self._number_of_datasets,=readi4(fobj)
+            try:
+                self._number_of_datasets,=readi4(fobj)
+            except struct.error as exc:
+                raise FortDBFormatError(f'{self._file} is too small to contain a fortdb header') from exc
             now_position=4+1
             for i in range(self._number_of_datasets):
-                dset=Dataset.from_file_positioned(fobj,order=order)
+                try:
+                    dset=Dataset.from_file_positioned(fobj,order=order)
+                except (struct.error, ValueError) as exc:
+                    raise FortDBFormatError(f'could not read dataset {i+1} from {self._file}') from exc
+                if dset._name in self._dataset_info:
+                    raise FortDBFormatError(f'duplicate dataset name {dset._name!r} in {self._file}')
                 self._dataset_names.append(dset._name)
                 self._dataset_info[dset._name]={
                     'position':now_position,
@@ -129,9 +170,16 @@ class File:
         return self._dataset_info[a]['value']
     def __getitem__(self,a):
         return self._dataset_info[a]['value']
+    def __contains__(self,a):
+        return a in self._dataset_info
+    def __len__(self):
+        return self._number_of_datasets
 
     def __iadd__(self,d):
         if isinstance(d,dict):
+            duplicate_names=[name for name in d if name in self._dataset_info]
+            if duplicate_names:
+                raise ValueError(f'dataset already exists: {duplicate_names[0]!r}')
             if self._number_of_datasets==0:
                 self._number_of_datasets=len(d.items())
                 with self._file.open('wb') as fobj:
@@ -179,9 +227,31 @@ class File:
         return
 
     def __iter__(self):
-        for info in self._dataset_info.items():
+        for dataset_name,info in self._dataset_info.items():
             yield Dataset(name=dataset_name,description=info['description'],value=info['value'])
 
+    def keys(self):
+        return iter(self._dataset_names)
+
+    def items(self):
+        for name in self._dataset_names:
+            yield name,self[name]
+
+    def info(self,name):
+        item=self._dataset_info[name]
+        description=item['description']
+        return DatasetInfo(
+            name=name,
+            type_id=description[0],
+            type_name=TYPE_NAMES.get(description[0],'unknown'),
+            character_length=description[1],
+            shape=tuple(description.shape),
+            size=item['size'],
+            position=item['position'],
+        )
+
+    def summary(self):
+        return list(self.dataset_info.values())
 
     @property
     def name(self):
@@ -193,7 +263,7 @@ class Dataset:
         self._description=description
         val=value
         if self._description is not None:
-            if self._description[1]!=5:
+            if self._description[0]!=5:
                 val=value
             elif isinstance(self._description,Description):
                 val=array(value)
@@ -215,7 +285,11 @@ class Dataset:
     def from_file_positioned(cls,obj,order='F'):
         _name=readstr(obj,DATASET_NAME_LENGTH)
         _description=readi4(obj,DATASET_DESCRIPTION_LENGTH)
+        if _description[0] not in READER:
+            raise FortDBFormatError(f'unsupported dataset type id {_description[0]} for {_name.strip()!r}')
         _dimension=_description[2]
+        if _dimension<0 or _dimension>DATASET_MAX_DIMENSION:
+            raise FortDBFormatError(f'invalid dimension {_dimension} for {_name.strip()!r}')
         _shape=_description[3:3+_dimension]
         _len=prod([e for e in _shape])
         if _description[1]:
@@ -224,6 +298,8 @@ class Dataset:
         else:
             _value1d=READER[_description[0]](obj,_len)
         _value=array(_value1d).reshape(_shape,order=order)
+        if _description[0]==6:
+            _value=_value.astype(bool)
         obj=cls(name=_name,description=_description,value=_value)
         return obj
     def value_as_bytes(self):
@@ -279,10 +355,14 @@ class Description:
                 description=[3,0,len(value.shape)]+list(value.shape)+[0]*(DATASET_MAX_DIMENSION-len(value.shape))
             elif value.dtype==float64:
                 description=[4,0,len(value.shape)]+list(value.shape)+[0]*(DATASET_MAX_DIMENSION-len(value.shape))
+            elif value.dtype==bool:
+                description=[6,0,len(value.shape)]+list(value.shape)+[0]*(DATASET_MAX_DIMENSION-len(value.shape))
             elif hasattr(value.dtype,'kind'):
                 description=[5,value.dtype.itemsize//dtype('U1').itemsize,len(value.shape)]+list(value.shape)+[0]*(DATASET_MAX_DIMENSION-len(value.shape))
         elif isinstance(value,list):
             return cls.from_value(array(value))
+        elif isinstance(value,bool):
+            description=[6,0,0]+[0]*DATASET_MAX_DIMENSION
         elif isinstance(value,int):
             description=[3,0,0]+[0]*DATASET_MAX_DIMENSION
         elif isinstance(value,float):
@@ -307,3 +387,26 @@ class Description:
     def shape(self):
         _dimension=self._description[2]
         return self._description[3:3+_dimension]
+
+def validate_file(file):
+    """Return a list of format issues found in a fortdb file."""
+    issues=[]
+    path=Path(file)
+    if not path.exists():
+        return [f'file does not exist: {path}']
+    try:
+        with File(path) as fobj:
+            seen=set()
+            for info in fobj.summary():
+                if info.name in seen:
+                    issues.append(f'duplicate dataset name: {info.name}')
+                seen.add(info.name)
+                if len(info.name)>DATASET_NAME_LENGTH:
+                    issues.append(f'dataset name exceeds {DATASET_NAME_LENGTH} bytes: {info.name}')
+                if info.type_id not in TYPE_NAMES:
+                    issues.append(f'unsupported type id {info.type_id}: {info.name}')
+    except FortDBError as exc:
+        issues.append(str(exc))
+    except (OSError,struct.error,ValueError) as exc:
+        issues.append(f'could not parse {path}: {exc}')
+    return issues

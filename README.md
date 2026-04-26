@@ -1,6 +1,39 @@
 # fortdb
 Fortran Database binary format, with Python interface, and GUI.
 
+This fork is being modernized around three goals:
+
+- preserve compatibility with files written by the original Fortran module;
+- make the Python interface installable, tested, and scriptable;
+- document the binary format so future features can be added safely.
+
+See [docs/format.md](docs/format.md) for the current binary format notes and
+[docs/modernization.md](docs/modernization.md) for the modernization roadmap.
+
+## Installation
+
+From a local checkout:
+
+```sh
+python -m pip install -e ".[test]"
+```
+
+This installs the `pyfortdb` package and the `fortdb` command line tool.
+
+## Command Line Interface
+
+```sh
+fortdb list file.bin
+fortdb info file.bin
+fortdb validate file.bin
+fortdb extract file.bin dataset,name dataset.npy
+fortdb extract file.bin dataset,name dataset.csv --format csv
+fortdb convert file.bin file.npz
+```
+
+CSV extraction supports scalar, one-dimensional, and two-dimensional datasets.
+Use `.npy` or `.npz` exports for higher-dimensional arrays.
+
 
 ## Compile options
 
